@@ -3,6 +3,7 @@ used. It all runs on the event loop's one thread, so no locks are needed."""
 
 import asyncio
 import logging
+import math
 import time
 from collections import Counter
 
@@ -28,9 +29,11 @@ def used(account, period, now):
 
 
 def windows_of(account):
-    """The limits an account has: the windows its replies report (all of them until it's heard from). Some plans
-    have only a weekly limit."""
-    return [w for w in WINDOWS if w in account or "usage_at" not in account]
+    """The limits an account has: the windows its last reply reported (all of them until it's heard from). Some
+    plans have only a weekly limit, or lose their 5-hour one: a window already over by then wasn't in it. (One without a
+    reset time can't be told to be over, so it stays.)"""
+    heard = account.get("usage_at")
+    return [w for w in WINDOWS if heard is None or account.get(w + "_reset", math.inf if w in account else 0) > heard]
 
 
 class Pool:

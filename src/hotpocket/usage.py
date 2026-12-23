@@ -2,10 +2,14 @@
 tokens a reply used, with what they would cost at API prices."""
 
 import datetime
+import functools
 import json
+import logging
 import time
 
 from genai_prices import extract_usage
+
+log = logging.getLogger(__name__)
 
 UNIFIED = "anthropic-ratelimit-unified-"  # the subscription's rate-limit headers
 # The account's own limits (Anthropic's name for each -> its header infix). A limit by any other name is one model's.
@@ -77,5 +81,13 @@ def api_cost(model, usage):
     The seats themselves are flat-rate; 0 for a model it doesn't know or a reply without usage."""
     try:
         return float(extract_usage({"model": model, "usage": usage}, provider_id="anthropic").calc_price().total_price)
-    except (LookupError, ValueError):
-        return 0.0
+    except LookupError:
+        no_price(model)
+    except ValueError:  # no model or usage
+        pass
+    return 0.0
+
+
+@functools.cache  # once per model
+def no_price(model):
+    log.warning(f"no price for {model}: its requests count as $0; upgrade genai-prices (see the README)")

@@ -6,8 +6,8 @@ import time
 import pytest
 
 from hotpocket import store
-from hotpocket.pool import Pool, used
-from hotpocket.usage import usage_of
+from hotpocket.pool import Pool, used, windows_of
+from hotpocket.usage import api_cost, no_price, usage_of
 
 from conftest import call, dev, status, use_accounts
 
@@ -47,6 +47,29 @@ async def test_a_plan_with_only_a_weekly_limit_is_left_out_of_the_5_hour_totals(
     alice, bob = snap["developers"]["alice"], snap["developers"]["bob"]
     assert alice["five_hour"] == pytest.approx(0.42) and not bob["five_hour"]  # good is the only seat with a 5-hour limit
     assert alice["seven_day"] == bob["seven_day"] == pytest.approx(0.10 / 2)  # both have a weekly one
+
+
+async def test_a_5_hour_limit_an_account_no_longer_reports_is_dropped(gw):
+    use_accounts("WEEKLY")
+    gw.pool.accounts["weekly"] = {"requests": 1, "five_hour": 0.19, "five_hour_reset": time.time() - 60,
+                                  "usage_at": time.time() - 3600}
+    windows = lambda snap: snap["accounts"]["weekly"]["windows"]
+    assert windows(await status(gw)) == ["five_hour"]  # over, but not heard from since: it may still have one
+    await call(gw)
+    assert windows(await status(gw)) == ["seven_day"]
+
+
+def test_a_window_reported_without_a_reset_time_still_counts():
+    assert windows_of({"five_hour": 0.4, "usage_at": time.time()}) == ["five_hour"]
+
+
+def test_a_model_without_a_price_counts_as_0_and_is_logged_once(caplog):
+    no_price.cache_clear()
+    usage = {"input_tokens": 1000, "output_tokens": 100}
+    assert api_cost("claude-new-9", usage) == api_cost("claude-new-9", usage) == 0
+    assert api_cost(None, usage) == api_cost("claude-opus-5-6", {}) == 0  # nothing to price
+    assert [r.message.split(":")[0] for r in caplog.records] == ["no price for claude-new-9"]
+    assert api_cost("claude-opus-5-6", usage) > 0 and api_cost("claude-fable-5-2", usage) > 0
 
 
 async def test_accounts_weigh_in_the_pools_limits_by_their_plan(gw):

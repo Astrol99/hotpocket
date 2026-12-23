@@ -93,7 +93,8 @@ function tile(label, value, sub, parts) {
   return t;
 }
 
-const noUsage = w => !snap.accounts.some(a => a[w] != null);
+// Of the seats with this limit: one that lost it still has a 0 from its last window.
+const noUsage = w => !snap.accounts.some(a => w in a.weight && a[w] != null);
 
 // The pool's use of window w: each seat with that limit's use (none heard yet counts as unused, and none counts
 // past its own limit) times its share of the pool's limit (by its plan, see Pool.snapshot), its bar split by seat.
