@@ -358,6 +358,22 @@ def test_a_reply_to_a_request_sent_before_the_limit_doesnt_end_it(gw):
     assert gw.pool.accounts["limited"]["blocked_kind"] == "limit"
 
 
+def test_a_check_slow_to_answer_ends_the_block_though_another_went_out_since(gw):
+    use_accounts("GOOD")
+    block(gw, "GOOD", "limit", time.time() + 7200)
+    a, accounts, sent = gw.pool.accounts["good"], store.load_accounts(), time.time()
+    for _ in range(2):  # the second goes out before the first's reply starts
+        a["checked_at"] -= pool.LAST_RECHECK
+        assert gw.pool.choose(accounts, "s1", [], check=True) == "good"
+    gw.pool.observe("good", {U + "status": "allowed"}, sent)
+    assert a["blocked_kind"] is None
+    block(gw, "GOOD", "auth")
+    sent = time.time()
+    a["checked_at"] = sent + 1
+    gw.pool.answered("good", sent)
+    assert a["blocked_kind"] is None
+
+
 FABLE, OPUS = b'{"model": "fable"}', b'{"model": "opus"}'
 
 
@@ -382,6 +398,24 @@ async def test_every_account_at_a_models_limit_says_so_while_other_models_go_on(
     assert resp.status == 429 and b"usage limit for fable" in body
     assert resp.headers[U + "representative-claim"] == "seven_day_overage_included"  # Claude Code names the limit
     assert (await call(gw, data=OPUS))[0].status == 200
+
+
+async def test_every_seat_at_a_limit_is_checked_before_a_request_is_refused(gw, monkeypatch):
+    use_accounts("FABLEOUT", "WEEKOUT")
+    for _ in range(2):  # they're found out, and not checked again right away
+        assert (await call(gw, data=FABLE))[0].status == 429 and toks(gw) == ["FABLEOUT", "WEEKOUT"]
+    store.save_account("good", "sk-ant-oat01-GOOD")  # just reset, but the last to be checked
+    block(gw, "GOOD", "limit", time.time() + 7200, "seven_day_overage_included", "fable")
+    monkeypatch.setattr(pool, "LAST_RECHECK", 0)
+    assert (await call(gw, data=FABLE))[0].status == 200 and toks(gw)[2:] == ["FABLEOUT", "WEEKOUT", "GOOD"]
+
+
+async def test_seats_at_their_limit_arent_all_checked_while_credits_work(gw, monkeypatch):
+    use_accounts("LIMITED")
+    block(gw, "LIMITED", "limit", time.time() + 7200)
+    store.save_account("credits", "sk-ant-api03-CREDITS")
+    monkeypatch.setattr(pool, "LAST_RECHECK", 0)
+    assert (await call(gw))[0].status == 200 and toks(gw) == ["CREDITS"]
 
 
 async def test_a_model_at_its_limit_on_every_seat_is_refused_rather_than_paid_from_credits(gw):

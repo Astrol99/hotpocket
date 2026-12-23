@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 STICKY_MAX_UTIL = 0.95  # a session moves off its account above this use
 SESSION_TTL = 6 * 3600  # a session not seen for this long is forgotten
 RECHECK = 900  # an account at a usage limit or out of credits is tried this often, in case it's back early
+LAST_RECHECK = 10  # and one at a usage limit this often when a request would be refused otherwise
 REASONS = {"auth": "token rejected", "limit": "usage limit reached", "credit": "out of API credits"}  # blocked_kind
 # The kinds with no known end, and what ends them; their blocked_until is when they were last heard.
 LASTING = {"auth": "replace its token on the status page", "credit": "tried again while it's needed"}
@@ -87,14 +88,15 @@ class Pool:
     def choose(self, accounts, session, exclude, model=None, check=False):
         """The account for a request's next try (None when there's none left): a seat, its session's while that
         has room, else the one with the most; API credits only once every seat is blocked for every model. A request that can
-        `check` (a message, which counts toward the limits) may first go to a seat at its limit (see observe)."""
+        `check` (a message, which counts toward the limits) also tries seats at their limit (see observe): one first if
+        it's due, and all of them rather than be refused."""
         now, left = time.time(), [l for l in accounts if l not in exclude]
         blocked = {l: b for l, t in accounts.items() if (b := self.blocked(l, t, model))}
 
-        def due(kind):  # the account with this block that's gone longest without a check, if that's RECHECK or more
+        def due(kind, wait=RECHECK):  # the account with this block that's gone longest without a check, if that's `wait`
             checked = {l: blocked[l].get("checked_at", 0) for l in left if l in blocked and blocked[l]["blocked_kind"] == kind}
             label = min(checked, key=checked.get, default=None)
-            if not check or label is None or now - checked[label] < RECHECK:
+            if not check or label is None or now - checked[label] < wait:
                 return None
             blocked[label]["checked_at"] = now
             return label
@@ -120,7 +122,8 @@ class Pool:
         # 429 goes back, and a model at its own limit on every seat is refused.
         seat_up = any(not is_api_key(t) and not self.blocked(l, t) for l, t in accounts.items())
         return (pick([l for l in left if not is_api_key(accounts[l])])
-                or (None if seat_up else pick([l for l in left if is_api_key(accounts[l])]) or due("credit")))
+                or (None if seat_up else pick([l for l in left if is_api_key(accounts[l])]) or due("credit"))
+                or due("limit", LAST_RECHECK))
 
     def first_back(self, accounts, model):
         """When the first of these accounts, all blocked for this model, is back, and which limit it hit; None if
@@ -141,9 +144,10 @@ class Pool:
         only_model = model and models_limit(headers) and not own_limit(headers)
         for b in self.blocks(label, model):
             # Only a request sent since the block was last heard (a check) can end it: a reply that was slow to start,
-            # to one sent before the limit, says nothing about it now.
+            # to one sent before the limit, says nothing about it now. (Not since checked_at: with checks LAST_RECHECK
+            # apart, another may go out before a slow one's reply starts.)
             if ((allowed or (only_model and b is a)) and b.get("blocked_kind") == "limit" and b.get("blocked_until", 0) > time.time()
-                    and sent >= b.get("checked_at", 0)):
+                    and sent >= b.get("heard_at", 0)):
                 b["blocked_kind"], b["blocked_until"] = None, 0
                 log.info(f"account {label}: its usage limit{'' if b is a else f' for {model}'} was reset; back in use")
                 self.touch()
@@ -161,7 +165,8 @@ class Pool:
             b = b.setdefault("models", {}).setdefault(model, {})
         again = ((b.get("blocked_kind"), b.get("blocked_token")) == (kind, token)
                  and (kind in LASTING or b.get("blocked_until") == until))
-        b.update(blocked_kind=kind, blocked_until=until or time.time(), blocked_claim=claim, checked_at=time.time(),
+        now = time.time()
+        b.update(blocked_kind=kind, blocked_until=until or now, blocked_claim=claim, heard_at=now, checked_at=now,
                  blocked_token=token)
         self.touch()
         if again:  # a check that found it still blocked, or a request alongside: already logged
@@ -176,7 +181,7 @@ class Pool:
         """An account's reply to a request it didn't turn down is starting: its token works, and has credits, again.
         As in observe, only a request sent since the block was last heard can tell."""
         a = self._acct(label)
-        if a.get("blocked_kind") in LASTING and sent >= a.get("checked_at", 0):
+        if a.get("blocked_kind") in LASTING and sent >= a.get("heard_at", 0):
             log.info(f"account {label}: no longer {REASONS[a['blocked_kind']]}; back in use")
             a["blocked_kind"], a["blocked_until"] = None, 0
             self.touch()
