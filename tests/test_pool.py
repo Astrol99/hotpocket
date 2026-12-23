@@ -9,7 +9,7 @@ from hotpocket import store
 from hotpocket.pool import Pool, used, windows_of
 from hotpocket.usage import api_cost, no_price, usage_of
 
-from conftest import call, dev, status, use_accounts
+from conftest import block, call, dev, status, use_accounts
 
 
 async def test_tokens_and_estimated_api_cost_are_counted(gw):
@@ -105,6 +105,27 @@ async def test_status_shows_usage_blocks_and_developers_but_no_tokens_and_surviv
     assert "sk-ant" not in str(snap)
     await gw.close()  # shutting down saves usage
     assert Pool().accounts["limited"]["blocked_until"] > time.time()
+
+
+async def test_a_rejected_account_isnt_part_of_the_pools_limits(gw):
+    use_accounts("GOOD", "BAD")
+    await call(gw)  # alice, on good: 42% of its 5-hour limit, 10% of its weekly
+    block(gw, "BAD", "auth")
+    snap = await status(gw)
+    assert snap["accounts"]["bad"]["weight"] == {} and snap["accounts"]["good"]["weight"] == {"five_hour": 1, "seven_day": 1}
+    assert snap["developers"]["alice"]["seven_day"] == pytest.approx(0.10)
+
+
+async def test_the_total_outlives_removed_accounts_and_developers(gw):
+    await call(gw)
+    total = (await status(gw))["total"]
+    assert total["cost"] > 0 and total["requests"] == 1 and total["tokens"]["output_tokens"] == 50
+    store.save_usage({"accounts": {}, "devs": gw.pool.devs, "since": gw.pool.since})  # from before there was a total
+    assert Pool().total == total
+    store.remove_account("good")
+    store.remove_key("alice")
+    gw.pool.tick()
+    assert gw.pool.devs == {} and Pool().total == total
 
 
 async def test_removed_accounts_and_developers_are_forgotten(gw):

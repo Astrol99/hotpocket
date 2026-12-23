@@ -44,6 +44,10 @@ class Pool:
         self.accounts = saved.get("accounts", {})  # label -> usage, block, and tallies
         self.devs = saved.get("devs", {})          # developer name -> tallies
         self.since = saved.get("since") or time.time()  # when the tallies started
+        # Every request's tally, whichever accounts and developers were removed since (from the developers', the first time).
+        devs = self.devs.values()
+        self.total = saved.get("total") or {**{k: sum(d.get(k, 0) for d in devs) for k in ("requests", "cost")},
+                                            "tokens": sum((Counter(d.get("tokens")) for d in devs), Counter())}
         self.sessions = {}                          # Claude Code session id -> (label, last seen)
         self.wake = asyncio.Event()  # set (and replaced) on every change; open status pages wait on it
         self.dirty = False
@@ -188,7 +192,7 @@ class Pool:
             if not spent or (spent["reset"] or 0) <= now:  # that window is over: this request starts the next
                 spent = windows[w] = {"reset": a.get(w + "_reset"), "devs": {}}
             spent["devs"][dev] = spent["devs"].get(dev, 0) + cost
-        for entry in (a, d):  # the same tally per account and per developer
+        for entry in (a, d, self.total):  # the same tally per account, per developer, and in all
             entry["requests"] += 1
             entry["cost"] = entry.get("cost", 0) + cost
             entry["tokens"] = Counter(entry.get("tokens"))
@@ -202,19 +206,20 @@ class Pool:
     def snapshot(self, accounts, keys, plans):
         """What the status page shows about the accounts (with their plans) and the developers (with these keys)."""
         now, rows, shares = time.time(), [], {w: Counter() for w in WINDOWS}
-        api = {label for label, token in accounts.items() if is_api_key(token)}  # credits, not seats with limits
+        # The accounts in the pool's limits: not an API key (credits, no limits), nor a seat whose token was rejected,
+        # since nobody can use what it has left.
+        seats = {l for l, t in accounts.items() if not is_api_key(t) and (self.blocked(l, t) or {}).get("blocked_kind") != "auth"}
         # A plan this version doesn't know (set by a newer hotpocket) counts as unset.
         plans = {l: p for l, p in plans.items() if p in PLANS}
         size = {l: PLANS[plans[l]][1] if l in plans else 1 for l in accounts}  # in Pro plans; unset counts as one
         # The pool's limit for each window: the sizes of the seats that have it.
-        cap = {w: sum(size[l] for l in accounts if l not in api and w in windows_of(self.accounts.get(l, {})))
-               for w in WINDOWS}
+        cap = {w: sum(size[l] for l in seats if w in windows_of(self.accounts.get(l, {}))) for w in WINDOWS}
         for label, token in accounts.items():
             a = self.accounts.get(label, {})
-            # Its share of the pool's limit in each window it has (none, for API credits).
-            weight = {} if label in api else {w: size[label] / cap[w] for w in windows_of(a)}
+            # Its share of the pool's limit in each window it has.
+            weight = {w: size[label] / cap[w] for w in windows_of(a)} if label in seats else {}
             rows.append({
-                "label": label, "api": label in api, "month_cost": used(a, "month_cost", now) or 0, "windows": windows_of(a),
+                "label": label, "api": is_api_key(token), "month_cost": used(a, "month_cost", now) or 0, "windows": windows_of(a),
                 "plan": plans.get(label), "size": size[label], "weight": weight,
                 **{w: used(a, w, now) for w in ALL_WINDOWS},
                 **{k: a.get(k) for k in ("usage_at", "requests", "tokens", "cost", *(w + "_reset" for w in ALL_WINDOWS))},
@@ -233,7 +238,7 @@ class Pool:
                     for dev, cost in spent["devs"].items():
                         shares[w][dev] += use * cost / total * part
         devs = [{"name": n, **self.devs.get(n, {}), **{w: shares[w][n] for w in WINDOWS}} for n in keys]
-        return {"accounts": rows, "developers": devs, "since": self.since}
+        return {"accounts": rows, "developers": devs, "since": self.since, "total": self.total}
 
     def tick(self):
         """Every few seconds: forget idle sessions and removed accounts and developers, and save if anything changed."""
@@ -244,7 +249,7 @@ class Pool:
                 del kept[gone]
                 self.dirty = True
         if self.dirty:
-            save_usage({"accounts": self.accounts, "devs": self.devs, "since": self.since})
+            save_usage({"accounts": self.accounts, "devs": self.devs, "since": self.since, "total": self.total})
             self.dirty = False
 
 

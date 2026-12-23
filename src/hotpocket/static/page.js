@@ -74,8 +74,10 @@ async function act(button, question, work) {
 
 // ---------------------------------------------------------------- rendering
 
-// An account's or developer's color: its place in the list, in a fixed order (gray past the eighth).
-const color = i => `var(--s${i + 1}, var(--mute))`;
+// An account's or developer's color: its place in the list, in a fixed order; from the ninth, the same ones striped
+// (more hues than eight are hard to tell apart).
+const color = i => i < 8 ? `var(--s${i + 1})`
+  : `repeating-linear-gradient(135deg, var(--s${i % 8 + 1}) 0 2px, var(--panel) 2px 4px)`;
 
 // A usage bar: parts ({v} in 0-1, and a color when there are several) side by side.
 const bar = (parts, label) => h('span', {class: 'track', role: 'progressbar', 'aria-label': label, 'aria-valuemin': 0,
@@ -93,16 +95,19 @@ function tile(label, value, sub, parts) {
   return t;
 }
 
-// Of the seats with this limit: one that lost it still has a 0 from its last window.
-const noUsage = w => !snap.accounts.some(a => w in a.weight && a[w] != null);
+// Why there's no use of window w to show, if so. Of the seats with this limit (not one that lost it, which still has
+// a 0 from its last window, nor one with a rejected token).
+function noUse(w) {
+  const seats = snap.accounts.filter(a => w in a.weight);
+  return !seats.length ? 'no working account has this limit' : seats.every(a => a[w] == null) ? 'no data yet' : null;
+}
 
 // The pool's use of window w: each seat with that limit's use (none heard yet counts as unused, and none counts
 // past its own limit) times its share of the pool's limit (by its plan, see Pool.snapshot), its bar split by seat.
 function poolUse(w, label) {
-  const seats = snap.accounts.filter(a => w in a.weight);  // not API keys (credits), nor plans without this limit
-  if (!seats.length) return tile(label, '–', 'no account has this limit');
-  if (noUsage(w)) return tile(label, '–', 'no data yet');
-  const parts = seats.map((a, i) => ({v: Math.min(1, a[w] || 0) * a.weight[w], color: color(i),
+  const all = snap.accounts.filter(a => !a.api);  // an account's color is the same in every tile
+  if (noUse(w)) return tile(label, '–', noUse(w));
+  const parts = all.filter(a => w in a.weight).map(a => ({v: Math.min(1, a[w] || 0) * a.weight[w], color: color(all.indexOf(a)),
     label: a.label, name: `${a.label}: ${pct(Math.min(1, a[w] || 0))} of its limit used`}));
   const use = sum(parts.map(p => p.v));
   return tile(label, pct(use), pct(Math.max(0, 1 - use)) + ' left of usage limit total', parts);
@@ -110,7 +115,7 @@ function poolUse(w, label) {
 
 // The same, split by developer: each one's estimated share of the pool's limit (see Pool.snapshot).
 function devUse(w, label) {
-  if (noUsage(w)) return tile(label, '–', 'no data yet');
+  if (noUse(w)) return tile(label, '–', noUse(w));
   const parts = snap.developers.map((d, i) => ({v: d[w], color: color(i), label: d.name,
                                                 name: `${d.name}: ${pct(d[w])} of the pool's limit`}));
   return tile(label, pct(sum(parts.map(p => p.v))), 'estimated from what their requests cost', parts);
@@ -206,9 +211,8 @@ function render() {
   $('#mine-button').hidden = !viewer.login;
   $('#mine-button').textContent = keyOf(viewer.login) ? 'My key' : 'Get my key';
 
-  const cost = sum(accounts.map(a => a.cost || 0)), all = sum(accounts.map(a => tokens(a.tokens)));
   $('#tiles').replaceChildren(poolUse('five_hour', '5-hour'), poolUse('seven_day', 'Weekly'),
-    tile('Est. API cost', money(cost), `${count(all)} tokens since ` +
+    tile('Est. API cost', money(snap.total.cost), `${count(tokens(snap.total.tokens))} tokens since ` +
          new Date(snap.since * 1000).toLocaleDateString([], {month: 'short', day: 'numeric'})));
 
   const usageHead = () => h('th', {class: 'num', title: 'Tokens, and what they would cost at API prices'}, 'Usage');
