@@ -227,6 +227,34 @@ async def test_an_api_key_out_of_credits_waits_for_next_month(gw, suffix, code, 
     assert credits.get("blocked_kind") == kind and credits.get("blocked_until", next_month()) == next_month()
 
 
+async def test_an_api_key_out_of_credits_is_tried_again_now_and_then_when_needed(gw):
+    use_accounts("LIMITED", "GOOD")
+    store.save_account("credits", "sk-ant-api03-CREDITS")  # it answers: more credits came
+    block(gw, "LIMITED", "limit", time.time() + 7200)
+    gw.pool.block("credits", "sk-ant-api03-CREDITS", "credit", next_month())
+    key = gw.pool.accounts["credits"]
+    key["checked_at"] -= pool.RECHECK
+    await call(gw)
+    assert toks(gw) == ["GOOD"]  # not needed
+    block(gw, "GOOD", "limit", time.time() + 7200)
+    resp = await gw.post("/v1/messages/count_tokens", headers=gw.dev, data=b"{}")  # free, so it says nothing of credits
+    assert resp.status == 429 and toks(gw) == ["GOOD"]
+    assert (await call(gw))[0].status == 200 and toks(gw) == ["GOOD", "CREDITS"]
+    assert "blocked_kind" not in (await status(gw))["accounts"]["credits"]
+
+
+async def test_an_api_key_still_out_of_credits_is_tried_once_per_interval(gw, caplog):
+    use_accounts("LIMITED")
+    block(gw, "LIMITED", "limit", time.time() + 7200)
+    store.save_account("credits", "sk-ant-api03-LOWBAL")
+    await call(gw)
+    await call(gw)
+    assert toks(gw) == ["LOWBAL"]  # just heard it's out
+    gw.pool.accounts["credits"]["checked_at"] -= pool.RECHECK
+    assert (await call(gw))[0].status == (await call(gw))[0].status == 429 and toks(gw) == ["LOWBAL", "LOWBAL"]
+    assert caplog.text.count("out of API credits") == 1
+
+
 async def test_a_rejected_seat_gets_a_try_before_credits(gw):
     # So if Anthropic rejects every seat's token for a while, credits fill in, and the seats are back once it recovers.
     use_accounts("BAD")

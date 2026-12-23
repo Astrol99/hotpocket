@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 STICKY_MAX_UTIL = 0.95  # a session moves off its account above this use
 SESSION_TTL = 6 * 3600  # a session not seen for this long is forgotten
-RECHECK = 900  # a seat at its usage limit gets a request this often, in case its limit was reset early
+RECHECK = 900  # a seat at its usage limit, or an API key out of credits, gets a request this often, in case it's back early
 REASONS = {"auth": "token rejected", "limit": "usage limit reached", "credit": "out of API credits"}  # blocked_kind
 
 
@@ -97,6 +97,13 @@ class Pool:
                 sticky = self.sessions.get(session, (None,))[0]
                 return (sticky if sticky in ready and self._util(sticky) < STICKY_MAX_UTIL
                         else min(ready, key=self._util))  # ties go to the earlier-added account
+            # An API key out of credits is tried again now and then, in case more came: a grant can come any day. Only by
+            # a message: counting tokens is free, so it would seem to work.
+            empty = [l for l in labels if check and blocked[l]["blocked_kind"] == "credit"
+                     and now - blocked[l].get("checked_at", 0) >= RECHECK]
+            if empty:
+                blocked[empty[0]]["checked_at"] = now
+                return empty[0]
             # A rejected token is only tried again when nothing else is left here, so if Anthropic rejected every
             # token at once, the pool is back as soon as it recovers. Only one per request, the longest-rejected
             # first: revoked tokens cost a request one call, not one each.
@@ -164,9 +171,9 @@ class Pool:
         a, d, now = self._acct(label), self.devs.setdefault(dev, {"requests": 0}), time.time()
         cost = api_cost(model, usage)
         self.sessions[session] = (label, now)  # where its prompt cache is
-        # It works again, so a rejection is over; a block another request hit meanwhile stays (a seat's limit is
-        # ended by observe, from the reply's headers).
-        if a.get("blocked_until", 0) <= now or a.get("blocked_kind") == "auth":
+        # It works again, so a rejection or running out of credits is over; a usage limit another request hit meanwhile
+        # stays (it's ended by observe, from the reply's headers).
+        if a.get("blocked_until", 0) <= now or a.get("blocked_kind") in ("auth", "credit"):
             a["blocked_kind"], a["blocked_until"] = None, 0
         windows = a.setdefault("spent", {})
         for w in WINDOWS:  # what each developer spent in the account's current windows, to split its use by

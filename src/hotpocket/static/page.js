@@ -133,7 +133,7 @@ function stateCell(a) {
   const auth = a.blocked_kind === 'auth';  // its time is when it was rejected, not when it's back
   return h('td', {'data-label': 'State'}, h('span', {class: 'bad'}, '● ' + reason),
            h('div', {class: 'sub', title: (auth ? 'since ' : '') + clock(a.blocked_until)},
-             auth ? 'replace its token' : 'back ' + until(a.blocked_until)));
+             auth ? 'replace its token' : a.blocked_kind === 'credit' ? 'tried again when needed' : 'back ' + until(a.blocked_until)));
 }
 
 function table(id, cols, rows, none) {
