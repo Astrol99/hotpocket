@@ -8,7 +8,8 @@ import time
 from genai_prices import extract_usage
 
 UNIFIED = "anthropic-ratelimit-unified-"  # the subscription's rate-limit headers
-WINDOWS = {"five_hour": "5h", "seven_day": "7d"}  # our name for each limit -> its header infix
+# The account's own limits (Anthropic's name for each -> its header infix). A limit by any other name is one model's.
+WINDOWS = {"five_hour": "5h", "seven_day": "7d"}
 FALLBACK_BLOCK = 3600  # how long a usage-limit rejection without a reset time blocks an account
 # An API key's answers when its credits or spend limit are used up (a 402 billing_error, or these in a 429 or 400).
 OUT_OF_CREDIT = (b"enforced_spend_limit_reached", b"credit balance", b"reached your specified")
@@ -38,6 +39,11 @@ def next_month():
     """00:00 UTC on the 1st of next month, when a spent API key's monthly credits and limits come back."""
     now = datetime.datetime.now(datetime.UTC)
     return datetime.datetime(now.year + now.month // 12, now.month % 12 + 1, 1, tzinfo=datetime.UTC).timestamp()
+
+
+def models_limit(headers):
+    """Whether a usage-limit rejection is for a limit of the requested model's own, not one of the account's."""
+    return (headers.get(UNIFIED + "representative-claim") or "five_hour") not in WINDOWS
 
 
 def reset_time(headers):

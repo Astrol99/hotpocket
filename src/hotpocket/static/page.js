@@ -125,7 +125,9 @@ function meterCell(a, w, label) {
 }
 
 function stateCell(a) {
-  if (!a.blocked_kind) return h('td', {'data-label': 'State'}, h('span', {class: 'ok'}, '● Ready'));
+  if (!a.blocked_kind) return h('td', {'data-label': 'State'}, h('span', {class: 'ok'}, '● Ready'),
+    Object.entries(a.blocked_models).map(([model, ts]) =>
+      h('div', {class: 'sub', title: clock(ts)}, `except ${model}: at its limit, back ${until(ts)}`)));
   const reason = a.blocked_reason[0].toUpperCase() + a.blocked_reason.slice(1);
   const auth = a.blocked_kind === 'auth';  // its time is when it was rejected, not when it's back
   return h('td', {'data-label': 'State'}, h('span', {class: 'bad'}, '● ' + reason),

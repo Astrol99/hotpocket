@@ -17,7 +17,7 @@ from yarl import URL
 from .pool import POOL
 from .store import is_api_key, key_owner, load_accounts
 from .tailscale import refused
-from .usage import OUT_OF_CREDIT, UNIFIED, next_month, reset_time, usage_of
+from .usage import OUT_OF_CREDIT, UNIFIED, models_limit, next_month, reset_time, usage_of
 
 log = logging.getLogger(__name__)
 
@@ -78,10 +78,11 @@ async def proxy(request):
     if not accounts:
         return api_error(503, "api_error", "hotpocket: no accounts configured.")
     body = await request.read()  # buffered so the request can be resent on another account
+    model = model_of(body)
     session = request.headers.get("x-claude-code-session-id") or f"dev:{dev}"
     url = URL(UPSTREAM + request.rel_url.raw_path_qs, encoded=True)  # even "http://host/..." comes as just a path
     tried, turned = [], None
-    while (label := pool.choose(accounts, session, tried, check=request.path == "/v1/messages")) is not None:
+    while (label := pool.choose(accounts, session, tried, model, check=request.path == "/v1/messages")) is not None:
         tried.append(label)
         token, sent = accounts[label], time.time()
         try:
@@ -90,9 +91,9 @@ async def proxy(request):
             log.warning(f"{tag} -> {label}: upstream error {e!r}")
             return api_error(502, "api_error", f"hotpocket: could not reach the Anthropic API ({type(e).__name__}).")
         async with resp:
-            pool.observe(label, resp.headers, sent)
+            pool.observe(label, resp.headers, sent, model)
             if resp.status in (401, 403, 429) or (resp.status in (400, 402) and is_api_key(token)):
-                turned = await turned_down(pool, label, token, resp) or turned
+                turned = await turned_down(pool, label, token, resp, model) or turned
                 continue
             out, reply = await relay(request, resp, f"{tag} -> {label}")
         pool.served(label, session, dev, *usage_of(reply))
@@ -101,7 +102,16 @@ async def proxy(request):
         return out
     if turned:
         return refused_by_all(tag, tried, *turned)
-    return all_blocked(pool, tag, accounts)
+    return all_blocked(pool, tag, accounts, model)
+
+
+def model_of(body):
+    """The model a request asks for, or None. (Parsed, not searched for: tool inputs can hold a "model" too.)"""
+    try:
+        model = json.loads(body)["model"]
+    except (ValueError, KeyError, TypeError, RecursionError):  # not JSON, no model, or nested too deep
+        return None
+    return model if isinstance(model, str) else None
 
 
 async def send(request, url, body, token, what):
@@ -150,7 +160,7 @@ def downstream_headers(headers):
                        if k.lower() not in NOT_DOWNSTREAM and not k.lower().startswith(UNIFIED))
 
 
-async def turned_down(pool, label, token, resp):
+async def turned_down(pool, label, token, resp, model):
     """An account turned a request down. Blocks the account if it's about the account; returns the API's
     answer if it may be about the request, for when no account takes it."""
     try:
@@ -160,7 +170,8 @@ async def turned_down(pool, label, token, resp):
     if resp.status == 401 or any(s in error for s in REJECTED):
         pool.block(label, token, "auth")
     elif resp.headers.get(UNIFIED + "status") == "rejected":  # a seat's usage limit (API keys have no such header)
-        pool.block(label, token, "limit", reset_time(resp.headers), resp.headers.get(UNIFIED + "representative-claim"))
+        pool.block(label, token, "limit", reset_time(resp.headers), resp.headers.get(UNIFIED + "representative-claim"),
+                   model if models_limit(resp.headers) else None)
     elif is_api_key(token) and (resp.status == 402 or ("retry-after" not in resp.headers
                                                        and any(s in error for s in OUT_OF_CREDIT))):
         pool.block(label, token, "credit", next_month())  # its monthly credits or spend limit are used up
@@ -209,21 +220,21 @@ def refused_by_all(tag, tried, status, headers, error):
                      f"hotpocket: every team account refused this request ({status}).", headers=headers)
 
 
-def all_blocked(pool, tag, accounts):
-    """Every account is blocked: answer according to why."""
-    if not (first := pool.first_back(accounts)):
+def all_blocked(pool, tag, accounts, model):
+    """Every account is blocked, for this model at least: answer according to why."""
+    if not (first := pool.first_back(accounts, model)):
         log.warning(f"{tag}: all {len(accounts)} account tokens rejected")
         return api_error(403, "permission_error", "hotpocket: every team account token was "
                          "rejected. Ask your admin to replace them.")
     until, claim = first
     reset = max(until, time.time() + 1)
-    back = naturaldelta(reset - time.time())
-    log.warning(f"{tag}: all {len(accounts)} accounts blocked; first back in {back}")
+    back, for_model = naturaldelta(reset - time.time()), f" for {model}" if model else ""
+    log.warning(f"{tag}: all {len(accounts)} accounts blocked{for_model}; first back in {back}")
     # Shaped like a subscription usage limit so Claude Code shows its normal
     # "limit reached, resets at ..." message (and can wait for the reset).
     return api_error(429, "rate_limit_error",
-                     f"hotpocket: all {len(accounts)} team accounts are at their usage limit "
-                     f"or unavailable. The first one is back in {back}.",
+                     f"hotpocket: all {len(accounts)} team accounts are at their usage limit"
+                     f"{for_model} or unavailable. The first one is back in {back}.",
                      headers={UNIFIED + "status": "rejected", UNIFIED + "reset": str(math.ceil(reset)),
                               UNIFIED + "representative-claim": claim or "five_hour",
                               "retry-after": str(math.ceil(reset - time.time()))})

@@ -298,3 +298,78 @@ def test_a_reply_to_a_request_sent_before_the_limit_doesnt_end_it(gw):
     block(gw, "LIMITED", "limit", time.time() + 7200)
     gw.pool.observe("limited", {U + "status": "allowed"}, sent)
     assert gw.pool.accounts["limited"]["blocked_kind"] == "limit"
+
+
+FABLE, OPUS = b'{"model": "fable"}', b'{"model": "opus"}'
+
+
+async def test_a_models_own_limit_blocks_an_account_for_that_model_only(gw, caplog):
+    use_accounts("FABLEOUT", "GOOD")
+    assert (await call(gw, data=FABLE))[0].status == 200 and toks(gw) == ["FABLEOUT", "GOOD"]
+    n, other = len(gw.seen), {**gw.dev, "x-claude-code-session-id": "s2"}
+    await call(gw, other, OPUS)
+    await call(gw, other, FABLE)
+    assert toks(gw, n) == ["FABLEOUT", "GOOD"]  # opus still goes there (it has the most room); fable's limit is remembered
+    row = (await status(gw))["accounts"]["fableout"]
+    assert "blocked_kind" not in row and row["blocked_models"]["fable"] > time.time() + 7000
+    assert "usage limit reached for fable (seven_day_overage_included); back in" in caplog.text
+    assert "was reset" not in caplog.text  # opus working there says nothing about fable's limit
+
+
+async def test_every_account_at_a_models_limit_says_so_while_other_models_go_on(gw):
+    use_accounts("FABLEOUT")
+    resp, body = await call(gw, data=FABLE)
+    assert resp.status == 429 and b"usage limit for fable" in body
+    assert resp.headers[U + "representative-claim"] == "seven_day_overage_included"  # Claude Code names the limit
+    assert (await call(gw, data=OPUS))[0].status == 200
+
+
+async def test_a_models_limit_is_checked_by_requests_for_that_model(gw, caplog):
+    use_accounts("GOOD", "SPARE")  # GOOD answers: its limit for fable was reset early
+    block(gw, "GOOD", "limit", time.time() + 7200, "seven_day_overage_included", "fable")
+    gw.pool.accounts["good"]["models"]["fable"]["checked_at"] -= pool.RECHECK
+    await call(gw, data=FABLE)
+    assert toks(gw) == ["GOOD"] and "account good: its usage limit for fable was reset; back in use" in caplog.text
+    assert (await status(gw))["accounts"]["good"]["blocked_models"] == {}
+
+
+async def test_a_check_turned_down_for_the_models_limit_ends_the_accounts_block(gw):
+    use_accounts("FABLEOUT", "GOOD")  # FABLEOUT's own limit was reset early; fable's wasn't
+    block(gw, "FABLEOUT", "limit", time.time() + 9999, "seven_day")
+    gw.pool.accounts["fableout"]["checked_at"] -= pool.RECHECK
+    await call(gw, data=FABLE)
+    await call(gw, {**gw.dev, "x-claude-code-session-id": "s2"}, OPUS)
+    assert toks(gw) == ["FABLEOUT", "GOOD", "FABLEOUT"]  # else fable's checks would keep opus off it
+    row = (await status(gw))["accounts"]["fableout"]
+    assert "blocked_kind" not in row and list(row["blocked_models"]) == ["fable"]
+
+
+def test_a_models_limit_doesnt_end_the_accounts_block_while_its_own_window_is_rejected(gw):
+    use_accounts("GOOD")
+    block(gw, "GOOD", "limit", time.time() + 7200, "five_hour")
+    gw.pool.observe("good", {U + "status": "rejected", U + "representative-claim": "seven_day_overage_included",
+                             U + "5h-status": "rejected"}, time.time(), "fable")
+    assert gw.pool.accounts["good"]["blocked_kind"] == "limit"
+
+
+@pytest.mark.parametrize("body", [b"", b"\xff\xfe", b"[]", b"null", b'{"model": 3}', b'{"a": ' + b"[" * 200_000])
+def test_a_body_without_a_readable_model_has_none(body):
+    assert proxy.model_of(body) is None
+
+
+@pytest.mark.parametrize("suffix", ["LIMITED", "WEEKOUT"])  # a limit without a name, and the account's weekly one
+async def test_an_accounts_own_limit_still_blocks_every_model(gw, suffix):
+    use_accounts(suffix, "GOOD")
+    await call(gw, data=FABLE)
+    await call(gw, {**gw.dev, "x-claude-code-session-id": "s2"}, OPUS)
+    assert toks(gw) == [suffix, "GOOD", "GOOD"]
+
+
+def test_an_account_at_two_limits_is_back_after_the_later_one(gw):
+    use_accounts("GOOD")
+    now = time.time()
+    block(gw, "GOOD", "limit", now + 7200, "five_hour")
+    block(gw, "GOOD", "limit", now + 9999, "seven_day_overage_included", "fable")
+    accounts = store.load_accounts()
+    assert gw.pool.first_back(accounts, "fable") == (now + 9999, "seven_day_overage_included")
+    assert gw.pool.first_back(accounts, "opus") == (now + 7200, "five_hour")
