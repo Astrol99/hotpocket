@@ -9,6 +9,7 @@ import socket
 import sqlite3
 
 from aiohttp import web
+from genai_prices import UpdatePrices
 
 from . import page, proxy
 from .pool import POOL, Pool
@@ -68,6 +69,8 @@ def main():
     logging.basicConfig(handlers=[lines])  # other libraries' warnings and errors too
     logging.getLogger("hotpocket").setLevel(logging.INFO)
     os.umask(0o077)  # owner-only files: the database holds account tokens, and the socket believes whoever connects
+    # New models' prices, hourly from genai-prices.pydantic.dev, in a thread; if that fails, the ones it has stay.
+    UpdatePrices().start()
     # aiohttp waits shutdown_timeout twice for a request still running, which must fit in Docker's 10 s
     # stop grace for the final save to run.
     web.run_app(make_app(), path=SOCKET, shutdown_timeout=4, access_log=None, print=None)

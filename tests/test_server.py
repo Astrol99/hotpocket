@@ -20,11 +20,15 @@ async def test_it_serves_on_its_socket_with_owner_only_files(tmp_path, monkeypat
     sock = tmp_path / "hotpocket.sock"
     monkeypatch.setenv("HOTPOCKET_DATA", str(tmp_path))
     monkeypatch.setenv("HOTPOCKET_SOCKET", str(sock))
-    running = await asyncio.create_subprocess_exec(sys.executable, "-c", "from hotpocket.server import main; main()")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")  # nothing there: new prices can't be downloaded
+    running = await asyncio.create_subprocess_exec(sys.executable, "-c", "from hotpocket.server import main; main()",
+                                                   stderr=asyncio.subprocess.PIPE)
     try:
         async with asyncio.timeout(10):
             while not sock.exists():
                 await asyncio.sleep(0.05)
+            while b"Error updating genai-prices" not in await running.stderr.readline():  # logged, and it still serves
+                assert not running.stderr.at_eof()
         async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(str(sock))) as http:
             assert (await http.get("http://hotpocket/api/hello")).status == 200
         assert all(f.stat().st_mode & 0o077 == 0 for f in tmp_path.iterdir())  # the database and the socket

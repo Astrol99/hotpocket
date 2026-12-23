@@ -77,9 +77,8 @@ Everything else happens on the status page, `https://hotpocket.<your-tailnet>.ts
 - **Usage:** each account's 5-hour and weekly limits (some plans have only a weekly
   one), each developer's estimated share of them, and the tokens everyone used with
   what they would cost at API list prices (the seats themselves are flat-rate).
-  Prices come from the `genai-prices` package; a model it doesn't know yet counts as
-  $0, so after new models ship run `uv lock --upgrade-package genai-prices` and
-  update.
+  Prices come from the `genai-prices` package, and hotpocket downloads its updates
+  every hour. A model it doesn't know yet counts as $0 and is logged.
 - Every change is logged with who made it: `docker compose logs -f hotpocket`.
   An update recreates the container and starts a new log, so save it first if you
   need the history.

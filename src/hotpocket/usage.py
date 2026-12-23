@@ -77,7 +77,7 @@ def usage_of(reply):
 
 
 def api_cost(model, usage):
-    """What a reply would have cost at API list prices, from genai-prices (update it for new models).
+    """What a reply would have cost at API list prices, from genai-prices (kept current by server.main).
     The seats themselves are flat-rate; 0 for a model it doesn't know or a reply without usage."""
     try:
         return float(extract_usage({"model": model, "usage": usage}, provider_id="anthropic").calc_price().total_price)
@@ -90,4 +90,4 @@ def api_cost(model, usage):
 
 @functools.cache  # once per model
 def no_price(model):
-    log.warning(f"no price for {model}: its requests count as $0; upgrade genai-prices (see the README)")
+    log.warning(f"no price for {model}: its requests count as $0 until genai-prices has one")
