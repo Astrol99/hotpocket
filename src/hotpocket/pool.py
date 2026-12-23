@@ -11,14 +11,16 @@ from aiohttp import web
 from humanize import naturaldelta
 
 from .store import is_api_key, key_hash, key_names, load_accounts, save_usage, saved_usage
-from .usage import PLANS, TOKEN_FIELDS, UNIFIED, WINDOWS, api_cost, limits, models_limit, next_month
+from .usage import ALL_WINDOWS, PLANS, TOKEN_FIELDS, UNIFIED, WINDOWS, api_cost, limits, models_limit, next_month
 
 log = logging.getLogger(__name__)
 
 STICKY_MAX_UTIL = 0.95  # a session moves off its account above this use
 SESSION_TTL = 6 * 3600  # a session not seen for this long is forgotten
-RECHECK = 900  # a seat at its usage limit, or an API key out of credits, gets a request this often, in case it's back early
+RECHECK = 900  # an account at a usage limit or out of credits is tried this often, in case it's back early
 REASONS = {"auth": "token rejected", "limit": "usage limit reached", "credit": "out of API credits"}  # blocked_kind
+# The kinds with no known end, and what ends them; their blocked_until is when they were last heard.
+LASTING = {"auth": "replace its token on the status page", "credit": "tried again while it's needed"}
 
 
 def used(account, period, now):
@@ -71,12 +73,12 @@ class Pool:
 
     def blocked(self, label, token, model=None):
         """The block that keeps an account from a request for this model (the longest, if there are two), or None."""
-        # A block belongs to the token that earned it, so replacing a token clears it. A rejected token stays
-        # blocked until it works again (see choose), a usage limit until it resets.
+        # A block belongs to the token that earned it, so replacing a token clears it. A usage limit lasts until it
+        # resets, the others until the token works again (see choose).
         now, token = time.time(), key_hash(token)[:16]
         return max((b for b in self.blocks(label, model) if b.get("blocked_token") == token
-                    and (b.get("blocked_kind") == "auth" or b.get("blocked_until", 0) > now)),
-                   key=lambda b: (b["blocked_kind"] == "auth", b["blocked_until"]), default=None)
+                    and (b.get("blocked_kind") in LASTING or b.get("blocked_until", 0) > now)),
+                   key=lambda b: (b["blocked_kind"] in LASTING, b["blocked_until"]), default=None)
 
     def choose(self, accounts, session, exclude, model=None, check=False):
         """The account for a request's next try (None when there's none left): a seat, its session's while that
@@ -84,12 +86,17 @@ class Pool:
         `check` (a message, which counts toward the limits) may first go to a seat at its limit (see observe)."""
         now, left = time.time(), [l for l in accounts if l not in exclude]
         blocked = {l: b for l, t in accounts.items() if (b := self.blocked(l, t, model))}
-        if check and not exclude:  # only on a request's first try: one check per request
-            checked = {l: b.get("checked_at", 0) for l, b in blocked.items() if b["blocked_kind"] == "limit"}  # only seats
-            if due := [l for l, at in checked.items() if now - at >= RECHECK]:
-                label = min(due, key=checked.get)
-                blocked[label]["checked_at"] = now
-                return label
+
+        def due(kind):  # the account with this block that's gone longest without a check, if that's RECHECK or more
+            checked = {l: blocked[l].get("checked_at", 0) for l in left if l in blocked and blocked[l]["blocked_kind"] == kind}
+            label = min(checked, key=checked.get, default=None)
+            if not check or label is None or now - checked[label] < RECHECK:
+                return None
+            blocked[label]["checked_at"] = now
+            return label
+
+        if not exclude and (label := due("limit")):  # only on a request's first try: one check per request
+            return label
 
         def pick(labels):
             ready = [l for l in labels if l not in blocked]
@@ -97,13 +104,6 @@ class Pool:
                 sticky = self.sessions.get(session, (None,))[0]
                 return (sticky if sticky in ready and self._util(sticky) < STICKY_MAX_UTIL
                         else min(ready, key=self._util))  # ties go to the earlier-added account
-            # An API key out of credits is tried again now and then, in case more came: a grant can come any day. Only by
-            # a message: counting tokens is free, so it would seem to work.
-            empty = [l for l in labels if check and blocked[l]["blocked_kind"] == "credit"
-                     and now - blocked[l].get("checked_at", 0) >= RECHECK]
-            if empty:
-                blocked[empty[0]]["checked_at"] = now
-                return empty[0]
             # A rejected token is only tried again when nothing else is left here, so if Anthropic rejected every
             # token at once, the pool is back as soon as it recovers. Only one per request, the longest-rejected
             # first: revoked tokens cost a request one call, not one each.
@@ -116,13 +116,13 @@ class Pool:
         # goes back, rather than the request onto credits.
         seat_up = any(not is_api_key(t) and l not in blocked for l, t in accounts.items())
         return (pick([l for l in left if not is_api_key(accounts[l])])
-                or (None if seat_up else pick([l for l in left if is_api_key(accounts[l])])))
+                or (None if seat_up else pick([l for l in left if is_api_key(accounts[l])]) or due("credit")))
 
     def first_back(self, accounts, model):
         """When the first of these accounts, all blocked for this model, is back, and which limit it hit; None if
-        every token was rejected (a rejection has no time it's back)."""
+        none has a known time."""
         blocks = [self.blocked(l, t, model) or {} for l, t in accounts.items()]
-        timed = [(b.get("blocked_until", 0), b.get("blocked_claim")) for b in blocks if b.get("blocked_kind") != "auth"]
+        timed = [(b.get("blocked_until", 0), b.get("blocked_claim")) for b in blocks if b.get("blocked_kind") not in LASTING]
         return min(timed, key=lambda t: t[0], default=None)
 
     # ------------------------------------------------------------------ what the API said
@@ -145,16 +145,19 @@ class Pool:
                 log.info(f"account {label}: its usage limit{'' if b is a else f' for {model}'} was reset; back in use")
                 self.touch()
         if heard := limits(headers):
-            a.update(heard, usage_at=time.time())  # when it was last heard
+            a.update(heard)
+            if any(w in heard for w in WINDOWS):  # a reply with only Fable's says nothing about these (see windows_of)
+                a["usage_at"] = time.time()  # when they were last heard
             self.touch()
 
     def block(self, label, token, kind, until=None, claim=None, model=None):
-        """Until a limit resets; a rejection has no end, and its time is when it happened. With a model, only for
-        requests for that one."""
+        """Until a limit resets; the other kinds have no known end (LASTING). With a model, only for requests for
+        that one."""
         b, token = self._acct(label), key_hash(token)[:16]  # which token earned it
         if model:
             b = b.setdefault("models", {}).setdefault(model, {})
-        again = (b.get("blocked_kind"), b.get("blocked_until"), b.get("blocked_token")) == (kind, until, token)
+        again = ((b.get("blocked_kind"), b.get("blocked_token")) == (kind, token)
+                 and (kind in LASTING or b.get("blocked_until") == until))
         b.update(blocked_kind=kind, blocked_until=until or time.time(), blocked_claim=claim, checked_at=time.time(),
                  blocked_token=token)
         self.touch()
@@ -164,17 +167,22 @@ class Pool:
             which = f" for {model} ({claim})" if model else ""
             log.info(f"account {label}: {REASONS[kind]}{which}; back in {naturaldelta(until - time.time())}")
         else:
-            log.warning(f"account {label}: {REASONS[kind]}; replace its token on the status page")
+            log.warning(f"account {label}: {REASONS[kind]}; {LASTING[kind]}")
+
+    def answered(self, label, sent):
+        """An account's reply to a request it didn't turn down is starting: its token works, and has credits, again.
+        As in observe, only a request sent since the block was last heard can tell."""
+        a = self._acct(label)
+        if a.get("blocked_kind") in LASTING and sent >= a.get("checked_at", 0):
+            log.info(f"account {label}: no longer {REASONS[a['blocked_kind']]}; back in use")
+            a["blocked_kind"], a["blocked_until"] = None, 0
+            self.touch()
 
     def served(self, label, session, dev, model, usage):
         """An account served a request: it stays the session's account, and the request is counted."""
         a, d, now = self._acct(label), self.devs.setdefault(dev, {"requests": 0}), time.time()
         cost = api_cost(model, usage)
         self.sessions[session] = (label, now)  # where its prompt cache is
-        # It works again, so a rejection or running out of credits is over; a usage limit another request hit meanwhile
-        # stays (it's ended by observe, from the reply's headers).
-        if a.get("blocked_until", 0) <= now or a.get("blocked_kind") in ("auth", "credit"):
-            a["blocked_kind"], a["blocked_until"] = None, 0
         windows = a.setdefault("spent", {})
         for w in WINDOWS:  # what each developer spent in the account's current windows, to split its use by
             spent = windows.get(w)
@@ -209,13 +217,14 @@ class Pool:
             rows.append({
                 "label": label, "api": label in api, "month_cost": used(a, "month_cost", now) or 0, "windows": windows_of(a),
                 "plan": plans.get(label), "size": size[label], "weight": weight,
-                **{w: used(a, w, now) for w in WINDOWS},
-                **{k: a.get(k) for k in ("usage_at", "requests", "tokens", "cost", *(w + "_reset" for w in WINDOWS))},
+                **{w: used(a, w, now) for w in ALL_WINDOWS},
+                **{k: a.get(k) for k in ("usage_at", "requests", "tokens", "cost", *(w + "_reset" for w in ALL_WINDOWS))},
                 **({"blocked_kind": a["blocked_kind"], "blocked_reason": REASONS[a["blocked_kind"]],
                     "blocked_until": a["blocked_until"]} if self.blocked(label, token) else {}),
-                # Models at a limit of their own there, and when each is back.
+                # Models at a limit of their own there that no use above shows (as full), and when each is back.
                 "blocked_models": {m: b["blocked_until"] for m in a.get("models", {})
-                                   if (b := self.blocked(label, token, m)) and b is not a},
+                                   if (b := self.blocked(label, token, m)) and b is not a
+                                   and (used(a, b["blocked_claim"], now) or 0) < 1},
             })
             # Developers' shares of the pool's limits: the account's use in its current window, split between
             # the developers who used it by what their requests would cost at API prices, times its share of the pool's.

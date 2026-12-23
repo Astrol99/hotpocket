@@ -59,6 +59,13 @@ async def test_a_5_hour_limit_an_account_no_longer_reports_is_dropped(gw):
     assert windows(await status(gw)) == ["seven_day"]
 
 
+async def test_a_reply_with_only_fables_limit_doesnt_drop_the_accounts_own(gw):
+    use_accounts("FABLEOUT", "GOOD")
+    await call(gw, data=b'{"model": "fable"}')  # the first ever heard from it
+    row = (await status(gw))["accounts"]["fableout"]
+    assert row["seven_day_overage_included"] == 1.01 and row["windows"] == ["five_hour", "seven_day"]
+
+
 def test_a_window_reported_without_a_reset_time_still_counts():
     assert windows_of({"five_hour": 0.4, "usage_at": time.time()}) == ["five_hour"]
 

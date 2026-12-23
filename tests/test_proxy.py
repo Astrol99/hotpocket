@@ -8,7 +8,6 @@ import pytest
 
 from hotpocket import pool, proxy, store
 from hotpocket.usage import UNIFIED as U
-from hotpocket.usage import next_month
 
 from conftest import block, call, dev, status, toks, use_accounts
 
@@ -215,25 +214,30 @@ async def test_a_seat_that_only_throttles_keeps_the_request_off_the_credits(gw):
     assert (await call(gw))[0].status == 429 and toks(gw) == ["THROTTLE"]
 
 
-# Out of credits (the spend cap's 429, a 402, or a 400 saying so), the key waits for next month, and every account being out
-# looks like a usage limit; any other 400 is about the request, and comes back as is.
+# Out of credits (the spend cap's 429, a 402, or a 400 saying so), the key is blocked, and every account being out looks
+# like a usage limit; any other 400 is about the request, and comes back as is.
 @pytest.mark.parametrize("suffix, code, kind", [("SPENT", 429, "credit"), ("BROKE", 429, "credit"), ("LOWBAL", 429, "credit"),
                                                 ("CAPPED", 429, "credit"), ("INVALID", 400, None)])
-async def test_an_api_key_out_of_credits_waits_for_next_month(gw, suffix, code, kind):
+async def test_an_api_key_out_of_credits_is_blocked(gw, suffix, code, kind):
     use_accounts("LIMITED")
     store.save_account("credits", f"sk-ant-api03-{suffix}")
     assert (await call(gw))[0].status == code and toks(gw) == ["LIMITED", suffix]
-    credits = (await status(gw))["accounts"]["credits"]
-    assert credits.get("blocked_kind") == kind and credits.get("blocked_until", next_month()) == next_month()
+    assert (await status(gw))["accounts"]["credits"].get("blocked_kind") == kind
+
+
+async def test_only_empty_api_keys_left_is_a_403_without_a_made_up_time(gw):
+    store.write("DELETE FROM accounts")
+    store.save_account("credits", "sk-ant-api03-LOWBAL")
+    resp, body = await call(gw)
+    assert resp.status == 403 and b"out of API credits" in body and "retry-after" not in resp.headers
 
 
 async def test_an_api_key_out_of_credits_is_tried_again_now_and_then_when_needed(gw):
     use_accounts("LIMITED", "GOOD")
     store.save_account("credits", "sk-ant-api03-CREDITS")  # it answers: more credits came
     block(gw, "LIMITED", "limit", time.time() + 7200)
-    gw.pool.block("credits", "sk-ant-api03-CREDITS", "credit", next_month())
-    key = gw.pool.accounts["credits"]
-    key["checked_at"] -= pool.RECHECK
+    gw.pool.block("credits", "sk-ant-api03-CREDITS", "credit")
+    gw.pool.accounts["credits"]["checked_at"] -= pool.RECHECK
     await call(gw)
     assert toks(gw) == ["GOOD"]  # not needed
     block(gw, "GOOD", "limit", time.time() + 7200)
@@ -253,6 +257,32 @@ async def test_an_api_key_still_out_of_credits_is_tried_once_per_interval(gw, ca
     gw.pool.accounts["credits"]["checked_at"] -= pool.RECHECK
     assert (await call(gw))[0].status == (await call(gw))[0].status == 429 and toks(gw) == ["LOWBAL", "LOWBAL"]
     assert caplog.text.count("out of API credits") == 1
+
+
+async def test_an_api_key_with_credits_again_is_back_once_its_reply_starts(gw):
+    use_accounts("LIMITED")
+    block(gw, "LIMITED", "limit", time.time() + 7200)
+    store.save_account("credits", "sk-ant-api03-SLOW")
+    gw.pool.block("credits", "sk-ant-api03-SLOW", "credit")
+    gw.pool.accounts["credits"]["checked_at"] -= pool.RECHECK
+    trying = asyncio.create_task(call(gw))
+    async with asyncio.timeout(5):
+        while gw.pool.accounts["credits"]["blocked_kind"]:
+            await asyncio.sleep(0.01)
+    assert not trying.done()  # still streaming, and others can use the key already
+    assert (await call(gw))[0].status == (await trying)[0].status == 200
+
+
+@pytest.mark.parametrize("kind", ["credit", "auth"])
+def test_a_reply_to_a_request_sent_before_a_block_doesnt_end_it(gw, kind):
+    use_accounts("GOOD")
+    sent = time.time() - 1
+    block(gw, "GOOD", kind)
+    gw.pool.answered("good", sent)
+    gw.pool.served("good", "s1", "alice", None, {})  # its reply finishes too
+    assert gw.pool.accounts["good"]["blocked_kind"] == kind
+    gw.pool.answered("good", time.time())
+    assert gw.pool.accounts["good"]["blocked_kind"] is None
 
 
 async def test_a_rejected_seat_gets_a_try_before_credits(gw):
@@ -307,7 +337,7 @@ async def test_a_seat_still_at_its_limit_is_blocked_again_and_checked_one_at_a_t
     block(gw, "LIMITED", "limit", time.time() + 7200)
     block(gw, "RESET", "limit", time.time() + 7200)
     store.save_account("credits", "sk-ant-api03-CREDITS")
-    gw.pool.block("credits", "sk-ant-api03-CREDITS", "credit", next_month())
+    gw.pool.block("credits", "sk-ant-api03-CREDITS", "credit")
     for label, at in (("limited", -1), ("reset", 0), ("credits", -2)):  # all long due, the API key longest
         gw.pool.accounts[label]["checked_at"] = at
     assert (await call(gw))[0].status == 200 and toks(gw) == ["LIMITED", "SPARE"]  # one check per request
@@ -317,7 +347,7 @@ async def test_a_seat_still_at_its_limit_is_blocked_again_and_checked_one_at_a_t
     assert (await call(gw))[0].status == 200 and toks(gw, n) == ["RESET"]
     n = len(gw.seen)
     await call(gw, {**gw.dev, "x-claude-code-session-id": "s3"})
-    assert toks(gw, n) == ["RESET"]  # LIMITED isn't checked again before RECHECK; credits are never checked
+    assert toks(gw, n) == ["RESET"]  # LIMITED isn't checked again before RECHECK; credits aren't while a seat is up
 
 
 def test_a_reply_to_a_request_sent_before_the_limit_doesnt_end_it(gw):
@@ -339,7 +369,9 @@ async def test_a_models_own_limit_blocks_an_account_for_that_model_only(gw, capl
     await call(gw, other, FABLE)
     assert toks(gw, n) == ["FABLEOUT", "GOOD"]  # opus still goes there (it has the most room); fable's limit is remembered
     row = (await status(gw))["accounts"]["fableout"]
-    assert "blocked_kind" not in row and row["blocked_models"]["fable"] > time.time() + 7000
+    assert "blocked_kind" not in row and row["blocked_models"] == {}  # its use says so
+    assert row["seven_day_overage_included"] == 1.01 and row["seven_day_overage_included_reset"] > time.time() + 7000
+    assert row["windows"] == ["five_hour", "seven_day"] and set(row["weight"]) == {"five_hour", "seven_day"}  # not in the totals
     assert "usage limit reached for fable (seven_day_overage_included); back in" in caplog.text
     assert "was reset" not in caplog.text  # opus working there says nothing about fable's limit
 
@@ -356,9 +388,19 @@ async def test_a_models_limit_is_checked_by_requests_for_that_model(gw, caplog):
     use_accounts("GOOD", "SPARE")  # GOOD answers: its limit for fable was reset early
     block(gw, "GOOD", "limit", time.time() + 7200, "seven_day_overage_included", "fable")
     gw.pool.accounts["good"]["models"]["fable"]["checked_at"] -= pool.RECHECK
+    assert list((await status(gw))["accounts"]["good"]["blocked_models"]) == ["fable"]  # its use hasn't been heard yet
     await call(gw, data=FABLE)
     assert toks(gw) == ["GOOD"] and "account good: its usage limit for fable was reset; back in use" in caplog.text
     assert (await status(gw))["accounts"]["good"]["blocked_models"] == {}
+
+
+async def test_a_model_still_blocked_shows_once_another_ones_reply_says_their_limit_has_room(gw):
+    use_accounts("GOOD")
+    gw.pool.accounts["good"] = {"requests": 1}
+    for model in ("fable", "fable-2"):  # they share the limit, but each has its own block
+        block(gw, "GOOD", "limit", time.time() + 7200, "seven_day_overage_included", model)
+    gw.pool.observe("good", {U + "status": "allowed", U + "7d_oi-utilization": "0.05"}, time.time(), "fable")
+    assert list((await status(gw))["accounts"]["good"]["blocked_models"]) == ["fable-2"]
 
 
 async def test_a_check_turned_down_for_the_models_limit_ends_the_accounts_block(gw):
@@ -369,7 +411,7 @@ async def test_a_check_turned_down_for_the_models_limit_ends_the_accounts_block(
     await call(gw, {**gw.dev, "x-claude-code-session-id": "s2"}, OPUS)
     assert toks(gw) == ["FABLEOUT", "GOOD", "FABLEOUT"]  # else fable's checks would keep opus off it
     row = (await status(gw))["accounts"]["fableout"]
-    assert "blocked_kind" not in row and list(row["blocked_models"]) == ["fable"]
+    assert "blocked_kind" not in row
 
 
 def test_a_models_limit_doesnt_end_the_accounts_block_while_its_own_window_is_rejected(gw):

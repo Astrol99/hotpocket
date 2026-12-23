@@ -32,7 +32,8 @@ async def fake_api(request):
     limit, claim = {U + "status": "rejected", U + "reset": str(int(now + 7200))}, U + "representative-claim"
     fable = b'"fable"' in request.app[SEEN][-1]["body"]
     status, headers = {"LIMITED": (429, limit), "WEEKOUT": (429, {**limit, claim: "seven_day"}),
-                       "FABLEOUT": (429, {**limit, claim: "seven_day_overage_included"}) if fable else (200, {}),
+                       "FABLEOUT": (429, {**limit, claim: "seven_day_overage_included", U + "7d_oi-utilization": "1.01",
+                                          U + "7d_oi-reset": str(int(now + 7200))}) if fable else (200, {}),
                        "THROTTLE": (429, {}), "SLOWDOWN": (429, {"retry-after": "2", "x-should-retry": "false"}),
                        "BAD": (401, {}), "REVOKED": (403, {}), "NOOAUTH": (403, {}), "NOMODEL": (403, {}),
                        "SPENT": (429, {}), "BROKE": (402, {}), "LOWBAL": (400, {}), "CAPPED": (400, {}),

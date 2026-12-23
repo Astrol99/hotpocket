@@ -14,6 +14,7 @@ log = logging.getLogger(__name__)
 UNIFIED = "anthropic-ratelimit-unified-"  # the subscription's rate-limit headers
 # The account's own limits (Anthropic's name for each -> its header infix). A limit by any other name is one model's.
 WINDOWS = {"five_hour": "5h", "seven_day": "7d"}
+ALL_WINDOWS = {**WINDOWS, "seven_day_overage_included": "7d_oi"}  # and Fable's weekly one, which only its replies report
 FALLBACK_BLOCK = 3600  # how long a usage-limit rejection without a reset time blocks an account
 # An API key's answers when its credits or spend limit are used up (a 402 billing_error, or these in a 429 or 400).
 OUT_OF_CREDIT = (b"enforced_spend_limit_reached", b"credit balance", b"reached your specified")
@@ -35,12 +36,12 @@ def num(headers, name):
 def limits(headers):
     """Each window's use (0-1) and reset time, from the headers that have them: {"five_hour": 0.42, ...}."""
     found = ((window + suffix, num(headers, f"{UNIFIED}{infix}-{name}"))
-             for window, infix in WINDOWS.items() for suffix, name in (("", "utilization"), ("_reset", "reset")))
+             for window, infix in ALL_WINDOWS.items() for suffix, name in (("", "utilization"), ("_reset", "reset")))
     return {key: value for key, value in found if value is not None}
 
 
 def next_month():
-    """00:00 UTC on the 1st of next month, when a spent API key's monthly credits and limits come back."""
+    """00:00 UTC on the 1st of next month, when the tally of an API key's cost this month starts over."""
     now = datetime.datetime.now(datetime.UTC)
     return datetime.datetime(now.year + now.month // 12, now.month % 12 + 1, 1, tzinfo=datetime.UTC).timestamp()
 

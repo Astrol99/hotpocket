@@ -17,7 +17,7 @@ from yarl import URL
 from .pool import POOL
 from .store import is_api_key, key_owner, load_accounts
 from .tailscale import refused
-from .usage import OUT_OF_CREDIT, UNIFIED, models_limit, next_month, reset_time, usage_of
+from .usage import OUT_OF_CREDIT, UNIFIED, models_limit, reset_time, usage_of
 
 log = logging.getLogger(__name__)
 
@@ -95,6 +95,7 @@ async def proxy(request):
             if resp.status in (401, 403, 429) or (resp.status in (400, 402) and is_api_key(token)):
                 turned = await turned_down(pool, label, token, resp, model) or turned
                 continue
+            pool.answered(label, sent)
             out, reply = await relay(request, resp, f"{tag} -> {label}")
         pool.served(label, session, dev, *usage_of(reply))
         switched = f" (switched from {', '.join(tried[:-1])})" if len(tried) > 1 else ""
@@ -174,7 +175,7 @@ async def turned_down(pool, label, token, resp, model):
                    model if models_limit(resp.headers) else None)
     elif is_api_key(token) and (resp.status == 402 or ("retry-after" not in resp.headers
                                                        and any(s in error for s in OUT_OF_CREDIT))):
-        pool.block(label, token, "credit", next_month())  # its monthly credits or spend limit are used up
+        pool.block(label, token, "credit")  # its credits or spend limit are used up
     else:
         # Any other refusal can be about this request (say, a model or a long context the plan doesn't
         # cover) or this account (its organization), so the account isn't blocked for everyone; the
@@ -223,9 +224,9 @@ def refused_by_all(tag, tried, status, headers, error):
 def all_blocked(pool, tag, accounts, model):
     """Every account is blocked, for this model at least: answer according to why."""
     if not (first := pool.first_back(accounts, model)):
-        log.warning(f"{tag}: all {len(accounts)} account tokens rejected")
-        return api_error(403, "permission_error", "hotpocket: every team account token was "
-                         "rejected. Ask your admin to replace them.")
+        log.warning(f"{tag}: all {len(accounts)} account tokens rejected or out of API credits")
+        return api_error(403, "permission_error", "hotpocket: every team account's token was rejected or is out "
+                         "of API credits. Ask your admin to replace them.")
     until, claim = first
     reset = max(until, time.time() + 1)
     back, for_model = naturaldelta(reset - time.time()), f" for {model}" if model else ""

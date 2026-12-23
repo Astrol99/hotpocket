@@ -116,10 +116,13 @@ function devUse(w, label) {
   return tile(label, pct(sum(parts.map(p => p.v))), 'estimated from what their requests cost', parts);
 }
 
+const FABLE = 'seven_day_overage_included';  // Anthropic's name for Fable's own weekly limit
+
 function meterCell(a, w, label) {
   const v = a[w], reset = a[w + '_reset'];
-  if (!a.api && !a.windows.includes(w)) return h('td', {class: 'sub', 'data-label': label}, `no ${label.toLowerCase()} limit`);
-  if (v == null) return h('td', {class: 'sub', 'data-label': label}, a.api ? '–' : 'no data yet');
+  if (!a.api && w !== FABLE && !a.windows.includes(w)) return h('td', {class: 'sub', 'data-label': label}, `no ${label.toLowerCase()} limit`);
+  // An API key has none; what a seat's token under the same label left behind isn't its.
+  if (a.api || v == null) return h('td', {class: 'sub', 'data-label': label}, a.api ? '–' : 'no data yet');
   return h('td', {'data-label': label},
     h('div', {class: 'meter'}, bar([{v}], `${a.label} ${label} use`), h('span', {class: 'pct'}, pct(v))),
     reset > now() ? h('div', {class: 'sub', title: clock(reset)}, 'resets ' + until(reset)) : null);
@@ -128,12 +131,13 @@ function meterCell(a, w, label) {
 function stateCell(a) {
   if (!a.blocked_kind) return h('td', {'data-label': 'State'}, h('span', {class: 'ok'}, '● Ready'),
     Object.entries(a.blocked_models).map(([model, ts]) =>
-      h('div', {class: 'sub', title: clock(ts)}, `except ${model}: at its limit, back ${until(ts)}`)));
+      h('div', {class: 'sub', title: clock(ts)}, `${model} back ${until(ts)}`)));
   const reason = a.blocked_reason[0].toUpperCase() + a.blocked_reason.slice(1);
-  const auth = a.blocked_kind === 'auth';  // its time is when it was rejected, not when it's back
+  // These have no known end: their time is when they were last heard, not when the account is back.
+  const lasting = {auth: 'replace its token', credit: 'tried again when needed'}[a.blocked_kind];
   return h('td', {'data-label': 'State'}, h('span', {class: 'bad'}, '● ' + reason),
-           h('div', {class: 'sub', title: (auth ? 'since ' : '') + clock(a.blocked_until)},
-             auth ? 'replace its token' : a.blocked_kind === 'credit' ? 'tried again when needed' : 'back ' + until(a.blocked_until)));
+           h('div', {class: 'sub', title: (lasting ? 'last heard ' : '') + clock(a.blocked_until)},
+             lasting || 'back ' + until(a.blocked_until)));
 }
 
 function table(id, cols, rows, none) {
@@ -149,7 +153,8 @@ function accountNote(a) {
   if (a.api) return h('div', {class: 'sub'}, `API credits: ${money(a.month_cost)} used this month`);
   const plan = a.plan ? `${snap.plans[a.plan]} · ${a.size}× Pro` : 'plan not set (counted as 1× Pro)';
   const stale = a.usage_at && now() - a.usage_at >= 600;
-  return h('div', {class: 'sub', title: stale ? clock(a.usage_at) : ''}, plan + (stale ? ' · usage as of ' + ago(a.usage_at) : ''));
+  return [h('div', {class: 'sub'}, plan),
+          stale ? h('div', {class: 'sub', title: clock(a.usage_at)}, 'usage as of ' + ago(a.usage_at)) : null];
 }
 
 // A Lucide icon from the set in page.html, in the text's color.
@@ -168,6 +173,7 @@ function menu(name, ...items) {
 function accountRow(a) {
   return h('tr', {},
     h('th', {scope: 'row'}, a.label, accountNote(a)), stateCell(a), meterCell(a, 'five_hour', '5-hour'), meterCell(a, 'seven_day', 'Weekly'),
+    meterCell(a, FABLE, 'Fable'),
     usageCell(a),
     h('td', {class: 'actions admin-only'}, menu(a.label,
       h('button', {onclick: () => editAccount(a)}, icon('key-round'), 'Edit'),
@@ -206,7 +212,7 @@ function render() {
          new Date(snap.since * 1000).toLocaleDateString([], {month: 'short', day: 'numeric'})));
 
   const usageHead = () => h('th', {class: 'num', title: 'Tokens, and what they would cost at API prices'}, 'Usage');
-  table('#accounts', ['Account', 'State', '5-hour', 'Weekly', usageHead(), h('th', {class: 'admin-only'})],
+  table('#accounts', ['Account', 'State', '5-hour', 'Weekly', h('th', {scope: 'col', title: "Fable's own weekly limit, as of the account's last Fable request"}, 'Fable'), usageHead(), h('th', {class: 'admin-only'})],
         accounts.map(accountRow), 'No accounts in the pool yet.');
   $('#dev-tiles').replaceChildren(devUse('five_hour', '5-hour by developer'), devUse('seven_day', 'Weekly by developer'));
   table('#developers', ['Name', usageHead(), 'Last seen', 'Last account', h('th')],
