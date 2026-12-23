@@ -8,7 +8,7 @@ import pytest
 
 from hotpocket import store
 
-from conftest import HOST, as_user, call, dev, manage, status
+from conftest import HOST, as_user, call, dev, manage, status, use_accounts
 
 TOKEN = "sk-ant-oat01-NEW"
 
@@ -53,6 +53,20 @@ async def test_editing_needs_https_from_the_page_and_admin_for_accounts(gw):
             assert (await manage(gw, method, path, {"token": TOKEN}, **who))[0] == 403, (path, who)
     assert (await manage(gw, "PUT", "accounts/web", {"token": TOKEN}, login="bob@x.com"))[0] == 403
     assert await manage(gw, "PUT", "accounts/web", {"token": f" {TOKEN}\n"}) == (200, {})
+
+
+async def test_admin_rearranges_the_accounts(gw, caplog):
+    use_accounts("A", "B", "C", "D")
+    order = lambda: list(store.load_accounts())
+    assert await manage(gw, "PUT", "accounts", ["c", "d", "gone", "c"]) == (200, {})
+    assert order() == list((await status(gw))["accounts"]) == ["c", "d", "a", "b"]  # those left out come after
+    store.save_account("e", TOKEN)
+    store.save_account("a", TOKEN)
+    assert order() == ["c", "d", "a", "b", "e"]  # a new account goes last, a changed one keeps its place
+    for body in ({"a": 1}, "abcd", [["a"]], None):
+        assert (await manage(gw, "PUT", "accounts", body))[0] == 400
+    assert (await manage(gw, "PUT", "accounts", ["e"], login="bob@example.com"))[0] == 403
+    assert order()[0] == "c" and "admin admin@example.com: rearranged the accounts" in caplog.text
 
 
 async def test_admin_edits_accounts_and_keys(gw, caplog):

@@ -71,7 +71,8 @@ Everything else happens on the status page, `https://hotpocket.<your-tailnet>.ts
   from the Claude Console can go in the pool too, say one with monthly credits: hotpocket uses it
   only when no seat works for any model. (While one does, a model at its own limit on every seat, like
   Fable, is refused.) Once its credits or spend limit run out, it's tried again every 15 minutes while
-  needed. Create it scoped to the workspace with the credits.
+  needed. Create it scoped to the workspace with the credits. Drag accounts by their grips to
+  rearrange them.
 - **Developer keys:** anyone on your tailnet can get their own. So adding someone
   to the tailnet (or sharing the machine with them) gives them access, and removing
   them takes it away. Admins can also make keys for others and remove anyone.

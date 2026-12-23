@@ -176,13 +176,15 @@ function menu(name, ...items) {
 }
 
 function accountRow(a) {
-  return h('tr', {},
+  return h('tr', {'data-account': a.label},
     h('th', {scope: 'row'}, a.label, accountNote(a)), stateCell(a), meterCell(a, 'five_hour', '5-hour'), meterCell(a, 'seven_day', 'Weekly'),
     meterCell(a, FABLE, 'Fable'),
     usageCell(a),
-    h('td', {class: 'actions admin-only'}, menu(a.label,
-      h('button', {onclick: () => editAccount(a)}, icon('key-round'), 'Edit'),
-      h('button', {class: 'bad', onclick: e => removeAccount(e.currentTarget, a.label)}, icon('trash-2'), 'Remove'))));
+    h('td', {class: 'actions admin-only'},
+      h('span', {class: 'grip', draggable: 'true', title: 'Drag to rearrange', ondragstart: startDrag, ondragend: endDrag}, icon('grip-vertical')),
+      menu(a.label,
+        h('button', {onclick: () => editAccount(a)}, icon('key-round'), 'Edit'),
+        h('button', {class: 'bad', onclick: e => removeAccount(e.currentTarget, a.label)}, icon('trash-2'), 'Remove'))));
 }
 
 function devRow(d) {
@@ -203,6 +205,7 @@ function devRow(d) {
 const keyOf = name => snap.developers.find(d => d.name === name);
 
 function render() {
+  if (!snap || dragged || saving || $(':popover-open')) return;  // not under a row being dragged or an open menu
   const {accounts, developers, viewer} = snap;
   document.body.classList.toggle('is-admin', viewer.admin);
   $('#who').textContent = viewer.login ? viewer.login + (viewer.admin ? ' · admin' : '') : '';
@@ -243,6 +246,43 @@ function editAccount(a) {
   f.elements.token.focus();
   f.scrollIntoView({block: 'center', behavior: 'smooth'});
 }
+
+// Rearranging the accounts: a row follows its grip as it's dragged, and dropping it saves the order.
+let dragged = null;  // the row; the table isn't redrawn meanwhile,
+let saving = false;  // nor while the new order is saved: data from just before would put the old one back
+function startDrag(e) {
+  dragged = e.currentTarget.closest('tr');
+  e.dataTransfer.setData('text/plain', dragged.dataset.account);  // Firefox drags nothing without data
+  e.dataTransfer.effectAllowed = 'move';
+  const {left, top} = dragged.getBoundingClientRect();
+  e.dataTransfer.setDragImage(dragged, e.clientX - left, e.clientY - top);  // the row stays where it was grabbed
+}
+document.addEventListener('dragover', e => {
+  if (!dragged) return;
+  e.preventDefault();  // it can be dropped anywhere on the table, its header too, but not elsewhere (say, as text in a form)
+  if (!e.target.closest('#accounts')) e.dataTransfer.dropEffect = 'none';
+  const row = e.target.closest('#accounts tbody tr');
+  if (!row) return;
+  const {top, height} = row.getBoundingClientRect(), next = e.clientY < top + height / 2 ? row : row.nextSibling;
+  if (next !== dragged && next !== dragged.nextSibling) row.parentNode.insertBefore(dragged, next);
+});
+$('#accounts').addEventListener('drop', async e => {
+  e.preventDefault();  // else Firefox opens the dragged text
+  dragged = null;
+  const labels = [...document.querySelectorAll('[data-account]')].map(row => row.dataset.account);
+  saving = true;
+  const saved = await act(e.target, null, () => api('PUT', 'accounts', labels));
+  saving = false;
+  const place = a => labels.includes(a.label) ? labels.indexOf(a.label) : labels.length;  // one just added goes last
+  if (saved) snap.accounts.sort((a, b) => place(a) - place(b));  // the page's data may be from before
+  render();  // refused: back as it was
+});
+function endDrag() {  // after any drop
+  if (!dragged) return;
+  dragged = null;
+  render();  // cancelled, or dropped elsewhere: back as it was
+}
+document.addEventListener('pointerdown', endDrag);  // in case a browser sent no dragend: a new press means it's over
 
 const removeAccount = (button, label) =>
   act(button, `Remove the account “${label}”? Requests stop using it right away.`,
@@ -352,7 +392,7 @@ $('#key-form').addEventListener('submit', async e => {
     if (first)  // the account form's plans
       $('#account-form').elements.plan.append(...Object.entries(snap.plans).map(([key, name]) => h('option', {value: key}, name)));
     $('#offline').hidden = true;
-    if (!$(':popover-open')) render();  // not under an open menu
+    render();
   };
   events.onerror = () => {
     $('#offline').hidden = false;
@@ -360,4 +400,4 @@ $('#key-form').addEventListener('submit', async e => {
   };
 })();
 // Data that came while a menu was open shows once it closes (toggle doesn't bubble, hence the capture).
-document.addEventListener('toggle', e => { if (e.newState === 'closed' && snap && !$(':popover-open')) render(); }, true);
+document.addEventListener('toggle', e => { if (e.newState === 'closed') render(); }, true);

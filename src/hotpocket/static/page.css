@@ -36,7 +36,8 @@ tbody th{font-weight:600}
 .ok{color:var(--ok)}.bad{color:var(--bad)}
 .actions{text-align:right}
 .more{padding:5px 8px;border-color:transparent}
-.more .icon{margin:0;vertical-align:middle}
+.grip{padding:5px 2px;color:var(--mute);cursor:grab}
+.more .icon,.grip .icon{margin:0;vertical-align:middle}
 .icon{width:15px;height:15px;margin-right:6px;vertical-align:-3px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .menu{padding:4px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg);box-shadow:0 8px 24px rgb(0 0 0/.18);text-align:left}
 .menu button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 12px}
@@ -61,7 +62,7 @@ body:not(.is-admin) .admin-only{display:none!important}
   thead{display:none}
   tbody tr{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px;padding:14px 0;border-bottom:1px solid var(--line);position:relative}
   tbody th,tbody td{border:0;padding:0;white-space:normal}
-  tbody th{padding-right:44px;overflow-wrap:anywhere}
+  tbody th{padding-right:64px;overflow-wrap:anywhere}
   tbody th,td[data-label=State],td[colspan]{grid-column:1/-1}
   .actions{position:absolute;top:12px;right:0}
   td[data-label]::before{content:attr(data-label);display:block;color:var(--mute);font-size:12px;margin-bottom:2px}

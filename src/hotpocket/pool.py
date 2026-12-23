@@ -107,7 +107,7 @@ class Pool:
             if ready:
                 sticky = self.sessions.get(session, (None,))[0]
                 return (sticky if sticky in ready and self._util(sticky) < STICKY_MAX_UTIL
-                        else min(ready, key=self._util))  # ties go to the earlier-added account
+                        else min(ready, key=self._util))  # ties go to the first in the pool's order
             # A rejected token is only tried again when nothing else is left here, so if Anthropic rejected every
             # token at once, the pool is back as soon as it recovers. Only one per request, the longest-rejected
             # first: revoked tokens cost a request one call, not one each.

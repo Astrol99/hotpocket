@@ -11,8 +11,8 @@ from aiohttp import web
 
 from .pool import POOL
 from .proxy import api_error
-from .store import (EditError, key_names, load_accounts, load_plans, new_key, remove_account, remove_key,
-                    save_account, stored_key)
+from .store import (EditError, key_names, load_accounts, load_plans, new_key, order_accounts, remove_account,
+                    remove_key, save_account, stored_key)
 from .usage import PLANS
 from .tailscale import refused, source, viewer
 
@@ -112,6 +112,19 @@ def page_api(role, changes=True):
             return web.json_response(result, headers={"cache-control": "no-store"})  # may hold a key
         return wrapped
     return wrap
+
+
+@routes.put("/_gateway/api/accounts")
+@page_api("admin")
+async def put_order(request):
+    try:
+        labels = await request.json()
+    except ValueError:
+        labels = None
+    if not isinstance(labels, list) or not all(isinstance(l, str) for l in labels):
+        raise EditError("Expected a JSON list of account labels, in their new order.")
+    order_accounts(labels)
+    return "rearranged the accounts", {}
 
 
 @routes.put("/_gateway/api/accounts/{name}")

@@ -65,7 +65,7 @@ def key_hash(key):
 
 
 def load_accounts():
-    """{label: token}, in the order the accounts were added."""
+    """{label: token}, in the pool's order: as they were added, until an admin rearranges them."""
     return dict(db().execute("SELECT label, token FROM accounts ORDER BY position"))
 
 
@@ -126,6 +126,13 @@ def is_api_key(token):
     """A Claude Console API key, paid from credits, rather than a seat's subscription token (sk-ant-oat...).
     Console keys come in several kinds: sk-ant-api..., a personal key's sk-ant-usr..., and so on."""
     return not token.startswith("sk-ant-oat")
+
+
+def order_accounts(labels):
+    """Put the accounts in this order; any left out (say, one just added on another page) come after, as they were."""
+    order = dict.fromkeys([*labels, *load_accounts()])
+    with db() as con:
+        con.executemany("UPDATE accounts SET position = ? WHERE label = ?", enumerate(order))
 
 
 def remove_account(label):
