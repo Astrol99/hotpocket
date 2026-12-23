@@ -69,9 +69,9 @@ Everything else happens on the status page, `https://hotpocket.<your-tailnet>.ts
 - **Pool:** paste a token from `claude setup-token` for each Claude account in the pool.
   Saving under an existing label replaces its token, for example a rejected one. An API key
   from the Claude Console can go in the pool too, say one with monthly credits: hotpocket uses it
-  only when every seat is at its limit (its own, or the requested model's), and once its credits or
-  spend limit run out, it's tried again every 15 minutes while needed. Create it scoped to the workspace
-  with the credits.
+  only when no seat works for any model. (While one does, a model at its own limit on every seat, like
+  Fable, is refused.) Once its credits or spend limit run out, it's tried again every 15 minutes while
+  needed. Create it scoped to the workspace with the credits.
 - **Developer keys:** anyone on your tailnet can get their own. So adding someone
   to the tailnet (or sharing the machine with them) gives them access, and removing
   them takes it away. Admins can also make keys for others and remove anyone.

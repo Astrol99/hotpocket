@@ -384,6 +384,36 @@ async def test_every_account_at_a_models_limit_says_so_while_other_models_go_on(
     assert (await call(gw, data=OPUS))[0].status == 200
 
 
+async def test_a_model_at_its_limit_on_every_seat_is_refused_rather_than_paid_from_credits(gw):
+    use_accounts("FABLEOUT", "WEEKOUT")  # one still works for other models
+    store.save_account("credits", "sk-ant-api03-CREDITS")
+    for _ in range(2):  # found out, then remembered
+        resp, body = await call(gw, data=FABLE)
+        assert resp.status == 429 and b"all 2 team accounts are at their usage limit for fable" in body
+        assert int(resp.headers["retry-after"]) > 7000
+    assert "CREDITS" not in toks(gw)
+    assert (await call(gw, data=OPUS))[0].status == 200 and toks(gw)[-1] == "FABLEOUT"
+    block(gw, "FABLEOUT", "limit", time.time() + 7200, "seven_day")  # now nothing works on any seat
+    assert (await call(gw, data=FABLE))[0].status == 200 and toks(gw)[-1] == "CREDITS"
+
+
+@pytest.mark.parametrize("suffix", ["FABLEOUT", "THROTTLE"])
+async def test_a_rejected_token_thats_accepted_again_keeps_the_request_off_the_credits(gw, suffix):
+    use_accounts(suffix)  # its retry gets a 429, so the token works, and so does the seat for other models
+    store.save_account("credits", "sk-ant-api03-CREDITS")
+    block(gw, suffix, "auth")
+    assert (await call(gw, data=FABLE))[0].status == 429 and toks(gw) == [suffix]
+    assert "blocked_kind" not in (await status(gw))["accounts"][suffix.lower()]
+
+
+async def test_a_seat_at_its_own_limit_and_the_models_leaves_the_request_to_credits(gw):
+    use_accounts("BOTHOUT")  # the refusal names the model's limit, but nothing works there
+    store.save_account("credits", "sk-ant-api03-CREDITS")
+    assert (await call(gw, data=FABLE))[0].status == 200 and toks(gw) == ["BOTHOUT", "CREDITS"]
+    row = (await status(gw))["accounts"]["bothout"]
+    assert row["blocked_kind"] == "limit" and row["blocked_until"] < time.time() + 3700  # its own reset, not fable's
+
+
 async def test_a_models_limit_is_checked_by_requests_for_that_model(gw, caplog):
     use_accounts("GOOD", "SPARE")  # GOOD answers: its limit for fable was reset early
     block(gw, "GOOD", "limit", time.time() + 7200, "seven_day_overage_included", "fable")

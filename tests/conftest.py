@@ -22,9 +22,9 @@ async def fake_api(request):
     """Answers by the token's suffix: LIMITED (usage limit), THROTTLE and SLOWDOWN (plain 429s, the
     second with retry-after), GARBLED (a 429 that isn't JSON), BAD (401), REVOKED, NOOAUTH and NOMODEL (403s),
     TRUNC (drops mid-stream), SLOW, PLAIN (a reply that isn't streamed), WEEKLY (a plan with only a weekly limit),
-    WEEKOUT (at its weekly limit), FABLEOUT (at the limit of the model "fable" only); for API keys, SPENT (the monthly spend
-    cap's 429), BROKE (a 402), LOWBAL and CAPPED (out of credits, or at a set spend limit: 400s) and INVALID
-    (a 400 about the request). Others stream a reply with token usage."""
+    WEEKOUT (at its weekly limit), FABLEOUT (at the limit of the model "fable" only), BOTHOUT (at that and its 5-hour
+    one); for API keys, SPENT (the monthly spend cap's 429), BROKE (a 402), LOWBAL and CAPPED (out of credits, or at a
+    set spend limit: 400s) and INVALID (a 400 about the request). Others stream a reply with token usage."""
     tok = request.headers.get("authorization", "").rsplit("-", 1)[-1]
     request.app[SEEN].append({"tok": tok, "path": request.path_qs, "headers": request.headers,
                               "body": await request.read()})
@@ -34,6 +34,8 @@ async def fake_api(request):
     status, headers = {"LIMITED": (429, limit), "WEEKOUT": (429, {**limit, claim: "seven_day"}),
                        "FABLEOUT": (429, {**limit, claim: "seven_day_overage_included", U + "7d_oi-utilization": "1.01",
                                           U + "7d_oi-reset": str(int(now + 7200))}) if fable else (200, {}),
+                       "BOTHOUT": (429, {**limit, claim: "seven_day_overage_included", U + "5h-status": "rejected",
+                                         U + "5h-reset": str(int(now + 3600))}),
                        "THROTTLE": (429, {}), "SLOWDOWN": (429, {"retry-after": "2", "x-should-retry": "false"}),
                        "BAD": (401, {}), "REVOKED": (403, {}), "NOOAUTH": (403, {}), "NOMODEL": (403, {}),
                        "SPENT": (429, {}), "BROKE": (402, {}), "LOWBAL": (400, {}), "CAPPED": (400, {}),

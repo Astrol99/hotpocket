@@ -51,6 +51,12 @@ def models_limit(headers):
     return (headers.get(UNIFIED + "representative-claim") or "five_hour") not in WINDOWS
 
 
+def own_limit(headers):
+    """When the account's own limits lift (the later one, if it's at both) and which that is, or None if it's at neither."""
+    return max(((num(headers, f"{UNIFIED}{infix}-reset") or reset_time(headers), window) for window, infix in WINDOWS.items()
+                if headers.get(f"{UNIFIED}{infix}-status") == "rejected"), default=None)
+
+
 def reset_time(headers):
     """When a usage-limit rejection lifts, from the response headers."""
     rejected = [num(headers, f"{UNIFIED}{infix}-reset") for infix in WINDOWS.values()

@@ -11,7 +11,7 @@ from aiohttp import web
 from humanize import naturaldelta
 
 from .store import is_api_key, key_hash, key_names, load_accounts, save_usage, saved_usage
-from .usage import ALL_WINDOWS, PLANS, TOKEN_FIELDS, UNIFIED, WINDOWS, api_cost, limits, models_limit, next_month
+from .usage import ALL_WINDOWS, PLANS, TOKEN_FIELDS, UNIFIED, WINDOWS, api_cost, limits, models_limit, next_month, own_limit
 
 log = logging.getLogger(__name__)
 
@@ -82,7 +82,7 @@ class Pool:
 
     def choose(self, accounts, session, exclude, model=None, check=False):
         """The account for a request's next try (None when there's none left): a seat, its session's while that
-        has room, else the one with the most; API credits only once every seat is blocked. A request that can
+        has room, else the one with the most; API credits only once every seat is blocked for every model. A request that can
         `check` (a message, which counts toward the limits) may first go to a seat at its limit (see observe)."""
         now, left = time.time(), [l for l in accounts if l not in exclude]
         blocked = {l: b for l, t in accounts.items() if (b := self.blocked(l, t, model))}
@@ -112,9 +112,9 @@ class Pool:
                 return min(rejected, key=lambda l: self.accounts[l]["blocked_until"])
             return None
 
-        # A seat that turned this request down without being blocked (a plain 429, say) is still up: its answer
-        # goes back, rather than the request onto credits.
-        seat_up = any(not is_api_key(t) and l not in blocked for l, t in accounts.items())
+        # A seat is up unless it's blocked for every model, and while one is, nothing goes onto credits: a seat's plain
+        # 429 goes back, and a model at its own limit on every seat is refused.
+        seat_up = any(not is_api_key(t) and not self.blocked(l, t) for l, t in accounts.items())
         return (pick([l for l in left if not is_api_key(accounts[l])])
                 or (None if seat_up else pick([l for l in left if is_api_key(accounts[l])]) or due("credit")))
 
@@ -134,8 +134,7 @@ class Pool:
         allowed = headers.get(UNIFIED + "status", "rejected") != "rejected"
         # Turned down for the model's own limit, with neither of the account's rejected: the account isn't at one. (Else
         # that model's checks would keep putting off the ones that could end the account's block.)
-        only_model = model and models_limit(headers) and not any(
-            headers.get(f"{UNIFIED}{infix}-status") == "rejected" for infix in WINDOWS.values())
+        only_model = model and models_limit(headers) and not own_limit(headers)
         for b in self.blocks(label, model):
             # Only a request sent since the block was last heard (a check) can end it: a reply that was slow to start,
             # to one sent before the limit, says nothing about it now.

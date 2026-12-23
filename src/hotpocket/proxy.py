@@ -17,7 +17,7 @@ from yarl import URL
 from .pool import POOL
 from .store import is_api_key, key_owner, load_accounts
 from .tailscale import refused
-from .usage import OUT_OF_CREDIT, UNIFIED, models_limit, reset_time, usage_of
+from .usage import OUT_OF_CREDIT, UNIFIED, models_limit, own_limit, reset_time, usage_of
 
 log = logging.getLogger(__name__)
 
@@ -93,7 +93,7 @@ async def proxy(request):
         async with resp:
             pool.observe(label, resp.headers, sent, model)
             if resp.status in (401, 403, 429) or (resp.status in (400, 402) and is_api_key(token)):
-                turned = await turned_down(pool, label, token, resp, model) or turned
+                turned = await turned_down(pool, label, token, sent, resp, model) or turned
                 continue
             pool.answered(label, sent)
             out, reply = await relay(request, resp, f"{tag} -> {label}")
@@ -161,7 +161,7 @@ def downstream_headers(headers):
                        if k.lower() not in NOT_DOWNSTREAM and not k.lower().startswith(UNIFIED))
 
 
-async def turned_down(pool, label, token, resp, model):
+async def turned_down(pool, label, token, sent, resp, model):
     """An account turned a request down. Blocks the account if it's about the account; returns the API's
     answer if it may be about the request, for when no account takes it."""
     try:
@@ -170,9 +170,14 @@ async def turned_down(pool, label, token, resp, model):
         error = b""
     if resp.status == 401 or any(s in error for s in REJECTED):
         pool.block(label, token, "auth")
-    elif resp.headers.get(UNIFIED + "status") == "rejected":  # a seat's usage limit (API keys have no such header)
+        return None
+    if resp.status == 429 and not is_api_key(token):  # its token works, so a seat rejected earlier is up again
+        pool.answered(label, sent)
+    if resp.headers.get(UNIFIED + "status") == "rejected":  # a seat's usage limit (API keys have no such header)
         pool.block(label, token, "limit", reset_time(resp.headers), resp.headers.get(UNIFIED + "representative-claim"),
                    model if models_limit(resp.headers) else None)
+        if models_limit(resp.headers) and (own := own_limit(resp.headers)):  # at both: it's out for every model
+            pool.block(label, token, "limit", *own)
     elif is_api_key(token) and (resp.status == 402 or ("retry-after" not in resp.headers
                                                        and any(s in error for s in OUT_OF_CREDIT))):
         pool.block(label, token, "credit")  # its credits or spend limit are used up
@@ -222,19 +227,20 @@ def refused_by_all(tag, tried, status, headers, error):
 
 
 def all_blocked(pool, tag, accounts, model):
-    """Every account is blocked, for this model at least: answer according to why."""
-    if not (first := pool.first_back(accounts, model)):
+    """Every seat is blocked, for this model at least: answer according to why."""
+    seats = {l: t for l, t in accounts.items() if not is_api_key(t)}  # an API key may be fine, but kept (see choose)
+    if not (first := pool.first_back(seats, model)):
         log.warning(f"{tag}: all {len(accounts)} account tokens rejected or out of API credits")
         return api_error(403, "permission_error", "hotpocket: every team account's token was rejected or is out "
                          "of API credits. Ask your admin to replace them.")
     until, claim = first
     reset = max(until, time.time() + 1)
     back, for_model = naturaldelta(reset - time.time()), f" for {model}" if model else ""
-    log.warning(f"{tag}: all {len(accounts)} accounts blocked{for_model}; first back in {back}")
+    log.warning(f"{tag}: all {len(seats)} seats blocked{for_model}; first back in {back}")
     # Shaped like a subscription usage limit so Claude Code shows its normal
     # "limit reached, resets at ..." message (and can wait for the reset).
     return api_error(429, "rate_limit_error",
-                     f"hotpocket: all {len(accounts)} team accounts are at their usage limit"
+                     f"hotpocket: all {len(seats)} team accounts are at their usage limit"
                      f"{for_model} or unavailable. The first one is back in {back}.",
                      headers={UNIFIED + "status": "rejected", UNIFIED + "reset": str(math.ceil(reset)),
                               UNIFIED + "representative-claim": claim or "five_hour",
